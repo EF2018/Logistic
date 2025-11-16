@@ -46,7 +46,7 @@ class RouteCollection:
         points = get_all_points_by_order(self._orders_in)
         routes_permutations = list(permutations(points, 2))
         for r in routes_permutations:
-            key_dist = "{}; {}".format(r[0]["coords"], r[1]["coords"])
+            key_dist = "{}; {}".format([r[0]["lat"], r[0]["lon"]], [r[1]["lat"], r[1]["lon"]])
             if key_dist not in distance_dict:
                 dist = route_distance(r)
                 distance_dict[key_dist] = dist
@@ -87,7 +87,7 @@ class RouteCollection:
                 route = Route(points, combo)
                 if route.is_valid:
                     for i in range(len(points) - 1):
-                        key_dist = "{}; {}".format(points[i]["coords"], points[i + 1]["coords"])
+                        key_dist = "{}; {}".format([points[i]["lon"],points[i]["lat"]], [points[i + 1]["lon"], points[i + 1]["lat"]])
                         route.distance = route.distance + self._distance_dict[key_dist]
                     if ((route.rate / route.distance - cost) * route.distance) > 0:
                         all_routes.append(route)
@@ -102,13 +102,15 @@ def get_all_points_by_order(orders):
         points.append({
             "order_id": order["order_id"],
             "city": order["load-city"],
-            "coords": order["load-coords"],
+            "lat": order["load-lat"],
+            "lon": order["load-lon"],
             "action": "load"
         })
         points.append({
             "order_id": order["order_id"],
             "city": order["unload-city"],
-            "coords": order["unload-coords"],
+            "lat": order["unload-lat"],
+            "lon": order["unload-lon"],
             "action": "unload"
         })
     return points
@@ -168,7 +170,15 @@ def parse_order_file():
     # we have to get list of orders in class format as output
     with open(file_path, "r") as f:
         content = f.read()
-    return json.loads(content)
+
+    if not content:  # пустой файл
+        return None
+
+    try:
+        return json.loads(content)
+    except json.JSONDecodeError:
+        # если content == "null" или некорректный JSON
+        return None
 
 
 def is_valid_route(route):
@@ -191,8 +201,8 @@ def is_valid_route(route):
 def route_distance(route_in):
     distance = 0
     for i in range(len(route_in) - 1):
-        coord1 = route_in[i]["coords"]
-        coord2 = route_in[i + 1]["coords"]
+        coord1 = [route_in[i]["lon"], route_in[i]["lat"]]
+        coord2 = [route_in[i + 1]["lon"], route_in[i + 1]["lat"]]
         new_route = client.directions(
             coordinates=[coord1, coord2],
             profile='driving-car',
@@ -212,16 +222,24 @@ def save_data(content, file_name):
 def cmd_add_new_order(args):
     logging.info("Adding new order...")
     orders = parse_order_file()
-    new_order = {}
-    new_order["load-city"] = args.load_city
-    new_order["load-coords"] = args.load_coord
-    new_order["unload-city"] = args.unload_city
-    new_order["unload-coords"] = args.unload_coord
-    new_order["rate"] = args.rate
-    new_order["order_id"] = (max(orders, key=lambda x: x["order_id"]))["order_id"] + 1
+#    new_id = 0
+    if orders is None:
+        orders = list()
+        new_id = 1
+    else:
+        new_id = (max(orders, key=lambda x: x["order_id"]))["order_id"] + 1
+
+    new_order = {"load-city": args.load_city,
+                 "load-lat": args.load_lat,
+                 "load-lon": args.load_lon,
+                 "unload-city": args.unload_city,
+                 "unload-lat": args.unload_lat,
+                 "unload-lon": args.unload_lon,
+                 "rate": args.rate,
+                 "order_id": new_id }
     orders.append(new_order)
     save_data(orders, order_file_name)
-    logging.info("Order was added succesfully")
+    logging.info("New order with id {} was added succesfully".format(new_id))
 
 
 def cmd_delete_order(args):
@@ -238,8 +256,8 @@ def cmd_list_orders(args):
     logging.info("List orders...")
     orders = parse_order_file()
     for order in orders:
-        print(f"Id: {order['order_id']} {order['load-city']} {order['load-coords']} - "
-              f"{order['unload-city']}{order['unload-coords']}: "
+        print(f"Id: {order['order_id']} {order['load-city']} ({order['load-lat']}, {order['load-lon']}) - "
+              f"{order['unload-city']} ({order['unload-lat']}, {order['unload-lon']}): "
               f"{order['rate']}")
 
 
@@ -256,20 +274,26 @@ def cmd_find(args):
 
 
 def main():
-    #breakpoint()
+    sys.argv = ['logistic.py', 'find', '--count', '50', '--cost', '3']
+    # sys.argv = ['logistic.py', 'add-order', '--load-city', 'Dnepr', '--load-lon', '35.06366704819464',
+    #             '--load-lat', '48.46312404893182', '--unload-city', 'Odesa', '--unload-lon', '30.7233', '--unload-lat',
+    #             '46.4825', '--rate', '4233']
+
     parser = argparse.ArgumentParser(prog="Logistic", description="Intended for build and manage transport orders")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     add_order = subparsers.add_parser("add-order", help="add new order")
-    add_order.add_argument("--load-city", type=str, help="load city")
-    add_order.add_argument("--load-coord", type=str, help="load coordinate city")
-    add_order.add_argument("--unload-city", type=str, help="unload city")
-    add_order.add_argument("--unload-coord", type=str, help="unload coordinate city")
+    add_order.add_argument("--load-city", type=str, help="departure city")
+    add_order.add_argument("--load-lon", type=float, help="departure longitude")
+    add_order.add_argument("--load-lat", type=float, help="departure latitude")
+    add_order.add_argument("--unload-city", type=str, help="destination city")
+    add_order.add_argument("--unload-lon", type=float, help="destination longitude")
+    add_order.add_argument("--unload-lat", type=float, help="destination latitude")
     add_order.add_argument("--rate", type=int, default=1)
     add_order.set_defaults(func=cmd_add_new_order)
 
     delete_order = subparsers.add_parser("delete-order", help="add new order")
-    delete_order.add_argument("--id", type=str, help="order id")
+    delete_order.add_argument("--id", type=int, help="order id")
     delete_order.set_defaults(func=cmd_delete_order)
 
     list_orders = subparsers.add_parser("list-order", help="show all orders")
@@ -282,27 +306,15 @@ def main():
 
     list_autos = subparsers.add_parser("list-auto", help="show all autos")
 
-    # if args.command == "add-order":
-    #     add_order(args.load, args.upload, args.rate)
-    # if args.command == "add-auto":
-    #     add_auto(args.location)
-    # if args.command == "find":
-    # if args.command == "list-order":
-    #     list_orders()
-    # if args.command == "list-auto":
-    #     list_autos()
-
     args = parser.parse_args()
-    logging.info("Command: %s", args.command)
-    logging.info("Arguments: %s", vars(args))
+    logging.debug("Command: %s", args.command)
+    logging.debug("Arguments: %s", vars(args))
 
     if not hasattr(args, "func"):
         parser.print_help()
         return
 
     args.func(args)
-
-    # cmd_delete_order(104)
 
 
 if __name__ == '__main__':
